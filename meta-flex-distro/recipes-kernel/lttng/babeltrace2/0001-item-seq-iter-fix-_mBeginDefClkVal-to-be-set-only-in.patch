@@ -1,0 +1,234 @@
+From 502ef2f722a27617df4b22746fdf65b06c06cbe8 Mon Sep 17 00:00:00 2001
+From: Adam Greloch <adam.greloch@phoenix-rtos.com>
+Date: Tue, 7 Apr 2026 16:44:48 +0200
+Subject: [PATCH] item-seq-iter: fix _mBeginDefClkVal to be set only in packet
+ context scope
+
+What the traces from the bug report have in common is that the clock-mapped
+timestamp exists in the event header but NOT in the packet context.
+
+The _mDefClkVal can be updated by any field with UIntFieldRole::DefClkTs
+role. Thus on the _handleSetPktInfoItemState() level, the
+_mBeginDefClkVal could be updated with a value coming from the event
+header.
+
+This caused a mismatch on the MsgIter::_handleItem(const PktInfoItem&)
+level, as the item.beginDefClkVal returned a non-null timestamp
+inherited from the event header, but
+_mStream.cls().packetsHaveBeginningClockSnapshot() evaluated to false,
+as it returns true iff *packet context* contains a field with role
+DefClkTs as per metadata-stream-parser.cpp:1901.
+
+The mismatch resulted in failing a (valid) library precondition:
+
+pre:message-packet-beginning-create-with-default-clock-snapshot:without-default-clock-snapshot
+
+in bt_message_packet_beginning_create_with_default_clock_snapshot().
+
+This commit changes _mBeginDefClkVal to be updated only if the
+DefClkTs-role field class exists in the packet context, thus removing
+the mismatch.
+
+Resolves: P-1389
+Change-Id: Ie389528fb71a8ee2833d940f053310b1b65e59f8
+Signed-off-by: Adam Greloch <adam.greloch@phoenix-rtos.com>
+Reviewed-on: https://review.lttng.org/c/babeltrace/+/17313
+Reviewed-by: Philippe Proulx <eeppeliteloop@gmail.com>
+
+Upstream-Status: Backport [https://github.com/efficios/babeltrace/commit/502ef2f722a27617df4b22746fdf65b06c06cbe8]
+
+Backported to the stable-2.1 code base: upstream master already had the
+templated fcContainsUIntFcWithRole() helper in ctf-ir.hpp, which 2.1.x
+lacks (it only has a concrete private copy inside
+metadata-stream-parser.cpp), so the helper is included here as part of
+the backport. The upstream regression-test trace files (binary) are
+dropped.
+
+Signed-off-by: Adam Greloch <adam.greloch@phoenix-rtos.com>
+---
+ src/plugins/ctf/common/metadata/ctf-ir.hpp    | 132 +++++++++++++++++-
+ .../ctf/common/src/item-seq/item-seq-iter.cpp |   2 +-
+ 2 files changed, 132 insertions(+), 2 deletions(-)
+
+diff --git a/src/plugins/ctf/common/metadata/ctf-ir.hpp b/src/plugins/ctf/common/metadata/ctf-ir.hpp
+index aad3d63..caf16d9 100644
+--- a/src/plugins/ctf/common/metadata/ctf-ir.hpp
++++ b/src/plugins/ctf/common/metadata/ctf-ir.hpp
+@@ -3971,8 +3971,119 @@ struct ObjUpIdLt final
+     }
+ };
+ 
++/*
++ * Visitor to determine whether or not a field class contains an
++ * unsigned integer field class having a given role.
++ */
++template <typename UserMixinsT>
++class FcContainsUIntFcWithRole final : public ConstFcVisitor<UserMixinsT>
++{
++public:
++    explicit FcContainsUIntFcWithRole(const UIntFieldRole role) noexcept : _mRole {role}
++    {
++    }
++
++    bool result() const noexcept
++    {
++        return _mHasRole;
++    }
++
++    void visit(const FixedLenUIntFc<UserMixinsT>& fc) override
++    {
++        this->_updateHasRole(fc);
++    }
++
++    void visit(const VarLenUIntFc<UserMixinsT>& fc) override
++    {
++        this->_updateHasRole(fc);
++    }
++
++    void visit(const StaticLenArrayFc<UserMixinsT>& fc) override
++    {
++        this->_visit(fc);
++    }
++
++    void visit(const DynLenArrayFc<UserMixinsT>& fc) override
++    {
++        this->_visit(fc);
++    }
++
++    void visit(const StructFc<UserMixinsT>& structFc) override
++    {
++        for (auto& memberCls : structFc) {
++            memberCls.fc().accept(*this);
++        }
++    }
++
++    void visit(const OptionalWithBoolSelFc<UserMixinsT>& fc) override
++    {
++        this->_visit(fc);
++    }
++
++    void visit(const OptionalWithUIntSelFc<UserMixinsT>& fc) override
++    {
++        this->_visit(fc);
++    }
++
++    void visit(const OptionalWithSIntSelFc<UserMixinsT>& fc) override
++    {
++        this->_visit(fc);
++    }
++
++    void visit(const VariantWithUIntSelFc<UserMixinsT>& fc) override
++    {
++        this->_visitVariantFc(fc);
++    }
++
++    void visit(const VariantWithSIntSelFc<UserMixinsT>& fc) override
++    {
++        this->_visitVariantFc(fc);
++    }
++
++private:
++    template <typename FcT>
++    void _updateHasRole(const FcT& fc) noexcept
++    {
++        _mHasRole = _mHasRole || fc.hasRole(_mRole);
++    }
++
++    void _visit(const ArrayFc<UserMixinsT>& arrayFc)
++    {
++        arrayFc.elemFc().accept(*this);
++    }
++
++    void _visit(const OptionalFc<UserMixinsT>& optFc)
++    {
++        optFc.fc().accept(*this);
++    }
++
++    template <typename VariantFcT>
++    void _visitVariantFc(const VariantFcT& variantFc)
++    {
++        for (auto& opt : variantFc) {
++            opt.fc().accept(*this);
++        }
++    }
++
++    UIntFieldRole _mRole;
++    bool _mHasRole = false;
++};
++
+ } /* namespace internal */
+ 
++/*
++ * Returns whether or not `fc` contains an unsigned integer field class
++ * having the role `role`.
++ */
++template <typename UserMixinsT>
++bool fcContainsUIntFcWithRole(const Fc<UserMixinsT>& fc, const UIntFieldRole role) noexcept
++{
++    internal::FcContainsUIntFcWithRole<UserMixinsT> visitor {role};
++
++    fc.accept(visitor);
++    return visitor.result();
++}
++
+ /*
+  * Data stream class.
+  */
+@@ -4004,7 +4115,11 @@ public:
+         _mName {std::move(name)}, _mUid {std::move(uid)}, _mPktCtxFc {std::move(pktCtxFc)},
+         _mEventRecordHeaderFc {std::move(eventRecordHeaderFc)},
+         _mCommonEventRecordCtxFc {std::move(commonEventRecordCtxFc)},
+-        _mDefClkCls {std::move(defClkCls)}
++        _mDefClkCls {std::move(defClkCls)}, _mPktCtxFcHasDefClkTsRole {
++                                                _mPktCtxFc ?
++                                                    fcContainsUIntFcWithRole(
++                                                        *_mPktCtxFc, UIntFieldRole::DefClkTs) :
++                                                    false}
+     {
+     }
+ 
+@@ -4112,6 +4227,15 @@ public:
+         return _mDefClkCls.get();
+     }
+ 
++    /*
++     * Whether or not the packet context field class has
++     * a `UIntFieldRole::DefClkTs` role.
++     */
++    bool pktCtxFcHasDefClkTsRole() const noexcept
++    {
++        return _mPktCtxFcHasDefClkTsRole;
++    }
++
+     /*
+      * Event record classes of this data stream class.
+      */
+@@ -4224,6 +4348,12 @@ private:
+      * class.
+      */
+     typename ClkCls<UserMixinsT>::SP _mDefClkCls;
++
++    /*
++     * Whether or not the packet context field class has
++     * a `UIntFieldRole::DefClkTs` role.
++     */
++    bool _mPktCtxFcHasDefClkTsRole;
+ };
+ 
+ /*
+diff --git a/src/plugins/ctf/common/src/item-seq/item-seq-iter.cpp b/src/plugins/ctf/common/src/item-seq/item-seq-iter.cpp
+index 477726a..49f21f3 100644
+--- a/src/plugins/ctf/common/src/item-seq/item-seq-iter.cpp
++++ b/src/plugins/ctf/common/src/item-seq/item-seq-iter.cpp
+@@ -568,7 +568,7 @@ ItemSeqIter::_StateHandlingReaction ItemSeqIter::_handleSetPktInfoItemState()
+     }
+ 
+     /* Update for user */
+-    if (_mItems.dataStreamInfo._mCls && _mItems.dataStreamInfo._mCls->defClkCls()) {
++    if (_mItems.dataStreamInfo._mCls && _mItems.dataStreamInfo._mCls->pktCtxFcHasDefClkTsRole()) {
+         _mItems.pktInfo._mBeginDefClkVal = _mDefClkVal;
+     }
+ 
+-- 
+2.43.0
+
