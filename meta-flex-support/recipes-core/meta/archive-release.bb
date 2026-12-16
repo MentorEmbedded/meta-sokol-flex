@@ -119,6 +119,15 @@ def uninative_downloads(workdir, dldir):
 archive_uninative_downloads () {
     # Ensure that uninative downloads are in ARCHIVE_RELEASE_DL_DIR, since
     # they're listed in the manifest
+    if [ ! -d uninative ]; then
+        if [ -n "${UNINATIVE_TARBALL}" ]; then
+            bbfatal "Uninative downloads not found in ${UNPACKDIR}/uninative"
+        fi
+        return
+    fi
+    if [ "${ARCHIVE_RELEASE_DL_DIR}" = "${DL_DIR}" ]; then
+        return
+    fi
     find uninative -type f | while read -r fn; do
         mkdir -p "${ARCHIVE_RELEASE_DL_DIR}/$(dirname "$fn")"
         ln -sf "${DL_DIR}/$fn" "${ARCHIVE_RELEASE_DL_DIR}/$fn"
@@ -229,8 +238,8 @@ do_archive_downloads () {
     done 2>/dev/null | sed -n 's/^\([^:]*\):[^|]*|\([^|]*\)|.*/\1|\2/p' >layermap.txt
 
     mkdir -p downloads
-    if [ -e ${WORKDIR}/uninative ]; then
-        cp -a ${WORKDIR}/uninative downloads/
+    if [ -e ${UNPACKDIR}/uninative ]; then
+        cp -a ${UNPACKDIR}/uninative downloads/
         # We symlink to the root of downloads so the downloads dir can be
         # used either as a mirror or directly as the DL_DIR
         (cd downloads && find uninative -type f -print0 | xargs -0 -I"{}" sh -c 'touch "{}.done"; ln -sf "{}" .; ln -sf "{}.done" .')
@@ -295,7 +304,7 @@ do_archive_downloads () {
 }
 # Workaround shell function dependency issue
 do_archive_downloads[vardeps] += "repo_root"
-addtask archive_downloads after do_fetch
+addtask archive_downloads after do_unpack
 
 do_archive_bitbake () {
     bitbake_dir="$(which bitbake)"
