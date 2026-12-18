@@ -22,6 +22,7 @@ SRC_URI = "git://gitlab.freedesktop.org/virgl/virglrenderer.git;branch=main;prot
            file://0006-vrend-egl-fix-DRM-node-lookup-of-the-EGL-display-dev.patch \
            file://0007-vrend-don-t-back-scanout-resources-with-GBM-if-their.patch \
            file://0008-vrend-replace-the-Mesa-GL_VERSION-gate-of-the-GBM-la.patch \
+           file://0009-vrend-preserve-EGL-state-across-Vulkan-interop-init.patch \
            "
 
 inherit meson pkgconfig features_check

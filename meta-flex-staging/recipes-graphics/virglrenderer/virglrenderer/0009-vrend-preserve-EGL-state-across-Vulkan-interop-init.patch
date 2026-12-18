@@ -1,0 +1,52 @@
+From: Haseeb Ashraf <haseeb.ashraf@siemens.com>
+Date: Fri, 18 Dec 2026 15:42:42 +0500
+Subject: [PATCH] vrend: preserve EGL state across Vulkan interop init
+
+The NVIDIA Vulkan ICD resets the calling thread's EGL API and current
+context during vkCreateInstance, including when no NVIDIA GPU is
+available. Probing Vulkan devices for the GBM layout allocator therefore
+leaves the existing Mesa context unbound. The following EGL image import
+probe aborts in libepoxy, or subsequent GL version queries return NULL.
+
+Save and restore the EGL API, display, context and surfaces around Venus
+interop initialization, including its failure paths. This keeps both
+Vulkan vendors available without forcing an ICD or disabling GBM layout.
+Report restoration failures through the renderer's existing error path.
+
+Upstream-Status: Pending
+
+Signed-off-by: Haseeb Ashraf <haseeb.ashraf@siemens.com>
+---
+ src/vrend/vrend_renderer.c | 20 ++++++++++++++++++++
+ 1 file changed, 20 insertions(+)
+
+diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
+--- a/src/vrend/vrend_renderer.c
++++ b/src/vrend/vrend_renderer.c
+@@ -7968,6 +7968,26 @@ int vrend_renderer_init(const struct vrend_if_cbs *cbs, uint32_t flags)
+ #if defined(ENABLE_GBM_ALLOCATION) && !defined(MINIGBM)
+    if (gbm && gbm->device && vrend_state.gbm_layout_feat) {
++#ifdef HAVE_EPOXY_EGL_H
++      EGLenum saved_api = eglQueryAPI();
++      EGLDisplay saved_display = eglGetCurrentDisplay();
++      EGLContext saved_context = eglGetCurrentContext();
++      EGLSurface saved_draw = eglGetCurrentSurface(EGL_DRAW);
++      EGLSurface saved_read = eglGetCurrentSurface(EGL_READ);
++#endif
++
+       vrend_init_venus_interop(gbm->device);
++
++#ifdef HAVE_EPOXY_EGL_H
++      /* Vulkan ICD probing may release the thread's current EGL state. */
++      if (!eglBindAPI(saved_api) ||
++          (saved_context != EGL_NO_CONTEXT &&
++           !eglMakeCurrent(saved_display, saved_draw, saved_read, saved_context))) {
++         virgl_error("Failed to restore EGL state after Vulkan interop init: %s\n",
++                     virgl_egl_error_string(eglGetError()));
++         goto cleanup_and_fail;
++      }
++#endif
++
+       if (vrend_has_venus_interop() &&
+           !debug_get_bool_option("VIRGL_GBM_LAYOUT_FORCE_ENABLE", false) &&
+           !vrend_venus_interop_importable()) {
