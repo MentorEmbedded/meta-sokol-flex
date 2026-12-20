@@ -1,0 +1,62 @@
+From: Haseeb Ashraf <haseeb.ashraf@siemens.com>
+Subject: [PATCH] venus: enumerate all DRM devices when opening virtio-gpu
+
+The fixed eight-device array passed to drmGetDevices2 can omit the
+virtio-gpu when other DRM devices precede it. In particular, systems
+with multiple display controllers can expose enough devices to prevent
+Venus from finding the GPU at all.
+
+Query the device count first and allocate an array large enough for the
+available devices. Preserve the existing device selection order and free
+the array after the libdrm device objects.
+
+Upstream-Status: Pending
+
+Signed-off-by: Haseeb Ashraf <haseeb.ashraf@siemens.com>
+
+---
+ src/virtio/vulkan/vn_renderer_virtgpu.c | 18 +++++++++++++++---
+ 1 file changed, 15 insertions(+), 3 deletions(-)
+
+diff --git a/src/virtio/vulkan/vn_renderer_virtgpu.c b/src/virtio/vulkan/vn_renderer_virtgpu.c
+--- a/src/virtio/vulkan/vn_renderer_virtgpu.c
++++ b/src/virtio/vulkan/vn_renderer_virtgpu.c
+@@ -1158,14 +1158,25 @@ virtgpu_open_device(struct virtgpu *gpu, const drmDevicePtr dev)
+ static VkResult
+ virtgpu_open(struct virtgpu *gpu)
+ {
+-   drmDevicePtr devs[8];
+-   int count = drmGetDevices2(0, devs, ARRAY_SIZE(devs));
+-   if (count < 0) {
++   int max_devices = drmGetDevices2(0, NULL, 0);
++   if (max_devices <= 0) {
+       if (VN_DEBUG(INIT))
+          vn_log(gpu->instance, "failed to enumerate DRM devices");
+       return VK_ERROR_INITIALIZATION_FAILED;
+    }
+ 
++   drmDevicePtr *devs = calloc(max_devices, sizeof(*devs));
++   if (!devs)
++      return VK_ERROR_OUT_OF_HOST_MEMORY;
++
++   int count = drmGetDevices2(0, devs, max_devices);
++   if (count < 0) {
++      if (VN_DEBUG(INIT))
++         vn_log(gpu->instance, "failed to enumerate DRM devices");
++      free(devs);
++      return VK_ERROR_INITIALIZATION_FAILED;
++   }
++
+    VkResult result = VK_ERROR_INITIALIZATION_FAILED;
+    for (int i = 0; i < count; i++) {
+       result = virtgpu_open_device(gpu, devs[i]);
+@@ -1175,6 +1186,7 @@ virtgpu_open(struct virtgpu *gpu)
+    }
+ 
+    drmFreeDevices(devs, count);
++   free(devs);
+ 
+    return result;
+ }
+-- 
+2.43.0
